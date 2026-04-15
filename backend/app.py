@@ -74,6 +74,34 @@ def get_recent_history(limit=10):
         "timestamp": r[3]
     } for r in rows]
 
+def calculate_forecast():
+    """
+    Project the stress trend for the next 20 minutes using Linear Regression.
+    """
+    history = get_recent_history(5)
+    if len(history) < 3: return None
+    
+    # Use index as x, score as y
+    y = [r['score'] for r in reversed(history)]
+    x = list(range(len(y)))
+    n = len(y)
+    
+    sum_x = sum(x)
+    sum_y = sum(y)
+    sum_xx = sum(i*i for i in x)
+    sum_xy = sum(i*j for i,j in zip(x,y))
+    
+    # Slope m = (n*sum_xy - sum_x*sum_y) / (n*sum_xx - sum_x^2)
+    denom = (n * sum_xx - sum_x**2)
+    if denom == 0: return y[-1]
+    
+    m = (n * sum_xy - sum_x * sum_y) / denom
+    c = (sum_y - m * sum_x) / n
+    
+    # Predict next value (x = n)
+    projected = int(m * n + c)
+    return max(0, min(100, projected))
+
 def calculate_fusion_score():
     """
     Weighted Average of the most recent reading for each type.
@@ -104,9 +132,35 @@ def calculate_fusion_score():
     if total_weight == 0: return 50 # Fallback
     return int(weighted_sum / total_weight)
 
+def check_anomaly(score):
+    """
+    Check if the current score is an anomaly (spike) compared to history.
+    """
+    history = get_recent_history(5) # Look at last 5
+    if len(history) < 3: return False
+    
+    avg_score = sum(r['score'] for r in history) / len(history)
+    # If the score is 30% higher than average, it's a spike
+    return score > (avg_score * 1.3)
+
+def generate_smart_tip(score, mtype):
+    """
+    AI-driven advice based on stress source and severity.
+    """
+    if score < 40:
+        return "Baseline stable. Continue with your current task flow."
+    
+    tips = {
+        'Face': "Frequent tension detected in facial muscles. Try a 10-second 'jaw-release' exercise.",
+        'Voice': "Vocal pitch instability detected. Slow down your breathing to stabilize resonance.",
+        'Text': "High arousal language detected. Consider a 2-minute cognitive journaling break.",
+        'Fusion': "Global stress is elevating. System recommends a physical movement break (e.g., standing stretch)."
+    }
+    return tips.get(mtype, "Deep breaths are recommended.")
+
 @app.route('/', methods=['GET'])
 def health_check():
-    return jsonify({"status": "Running", "message": "NeuroSense API Live with SQLite support."})
+    return jsonify({"status": "Running", "message": "NeuroSense API Live with Anomaly Detection."})
 
 # ---------------------------------------------------------
 # DAY 1: DUMMY ROUTES (Returns Random Stress Scores 0-100)
@@ -136,6 +190,9 @@ def analyze_voice():
         "source": "voice",
         "stress_score": score,
         "global_score": calculate_fusion_score(),
+        "forecast": calculate_forecast(),
+        "is_anomaly": check_anomaly(score),
+        "smart_tip": generate_smart_tip(score, 'Voice'),
         "status": "success",
         "details": details
     })
@@ -157,17 +214,26 @@ def analyze_face():
         prediction = face_model.predict(temp_path)
         score = prediction.get("score", 50)
         dominant = prediction.get("dominant_emotion", "unknown")
+        bpm = prediction.get("heart_rate", 75)
+        details = prediction.get("details", {})
     else:
         print("Fallback: face_model not initialized")
         score = random.randint(5, 99)
         dominant = "unknown"
+        bpm = 75
+        details = {}
         
     save_to_db('Face', score)
     return jsonify({
         "source": "face", 
         "stress_score": score, 
         "global_score": calculate_fusion_score(),
+        "forecast": calculate_forecast(),
+        "is_anomaly": check_anomaly(score),
+        "smart_tip": generate_smart_tip(score, 'Face'),
         "dominant_emotion": dominant,
+        "heart_rate": bpm,
+        "details": details,
         "status": "success"
     })
 
@@ -195,6 +261,9 @@ def analyze_text():
         "source": "text", 
         "stress_score": score, 
         "global_score": calculate_fusion_score(),
+        "forecast": calculate_forecast(),
+        "is_anomaly": check_anomaly(score),
+        "smart_tip": generate_smart_tip(score, 'Text'),
         "status": "success",
         "details": details
     })
@@ -204,11 +273,12 @@ def get_history():
     return jsonify({
         "status": "success", 
         "history": get_recent_history(),
-        "current_fusion": calculate_fusion_score()
+        "current_fusion": calculate_fusion_score(),
+        "forecast": calculate_forecast()
     })
 
 if __name__ == '__main__':
-    # Run the server locally on port 5000
+    # Run the server locally on port 5001
     print("Starting API Backend... ML routes enabled")
     # Disabling debug/reloader for Windows stability with heavy ML models
-    app.run(host='0.0.0.0', port=5000, debug=False)
+    app.run(host='0.0.0.0', port=5001, debug=False)

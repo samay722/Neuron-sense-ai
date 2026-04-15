@@ -1,5 +1,5 @@
 // Configuration
-const API_URL = 'http://localhost:5000';
+const API_URL = 'http://127.0.0.1:5001';
 
 // Colors for Dynamic UI
 const COLORS = {
@@ -137,10 +137,15 @@ async function sendToBackend(endpoint, payload, isFormData = false) {
 
         const res = await fetch(`${API_URL}${endpoint}`, options);
         const data = await res.json();
+        console.log("AI Backend Response:", data);
         
         // Update Results UI
-        // We prioritze the Global Score for the center gauge, but show local source context
-        updateDashboard(data.global_score, data.stress_score, data.source);
+        if (data.source === 'face') {
+            document.getElementById('val-bpm').innerText = data.heart_rate || '--';
+            document.getElementById('val-gaze').innerText = data.details?.gaze_stability || '--';
+        }
+        
+        updateDashboard(data.global_score, data.stress_score, data.source, data.smart_tip, data.is_anomaly, data.forecast);
         fetchHistory(); // Refresh chart
         
     } catch (err) {
@@ -191,19 +196,19 @@ document.getElementById('btn-analyze-text').addEventListener('click', () => {
 // FRONTEND 2: RESULTS UI, GAUGE & CHARTS
 // ==========================================
 
-function updateDashboard(globalScore, localScore, source) {
+function updateDashboard(globalScore, localScore, source, smartTip = "", isAnomaly = false, forecast = null) {
     // 1. Update Number (Master Global Stress)
     const scoreEl = document.getElementById('stress-score');
     scoreEl.innerText = globalScore;
 
     // 2. Determine Color & Label based on Global Stress
-    let color, label, tip;
+    let color, label;
     if (globalScore < 40) {
-        color = COLORS.safe; label = "Calm Base-state"; tip = "Vitals are balanced. Good cognitive state.";
+        color = COLORS.safe; label = "Calm Base-state";
     } else if (globalScore < 75) {
-        color = COLORS.warning; label = "Elevated/Active"; tip = "Mild stress detected. Consider taking a deep breath.";
+        color = COLORS.warning; label = "Elevated/Active";
     } else {
-        color = COLORS.critical; label = "High Stress Anomaly"; tip = "Critical load! System recommends immediate 5-min break.";
+        color = COLORS.critical; label = "High Stress Anomaly";
     }
 
     // 3. Animate Gauge
@@ -213,27 +218,41 @@ function updateDashboard(globalScore, localScore, source) {
 
     // 4. Update Status and Detailed Suggestion
     const statusEl = document.getElementById('stress-status');
-    statusEl.innerText = label;
-    statusEl.style.color = color;
-    statusEl.style.border = `1px solid ${color}`;
+    statusEl.innerText = isAnomaly ? "⚠️ ACUTE SPIKE DETECTED" : label;
+    statusEl.style.color = isAnomaly ? COLORS.critical : color;
+    statusEl.style.border = `1px solid ${isAnomaly ? COLORS.critical : color}`;
     
     // 5. Update Breakdown Bars
-    // Update the bar for the current source immediately
     document.getElementById(`bar-${source.toLowerCase()}`).style.width = `${localScore}%`;
-    
+
     // 6. Background Alerts
-    if (globalScore > 80) {
+    if (globalScore > 80 || isAnomaly) {
         document.body.classList.add('high-stress-mode');
     } else {
         document.body.classList.remove('high-stress-mode');
     }
 
-    // Breakdown info
+    // 7. Update Soundscape
+    updateSoundscape(globalScore);
+
+    // 8. Trigger Wellness Coach on spikes
+    if (globalScore > 75 || isAnomaly) {
+        triggerCoach(isAnomaly ? 'Global' : source);
+    }
+
+    // Breakdown info and Smart Tip
+    let forecastHTML = forecast !== null ? 
+        `<div style="color: var(--primary); font-size: 0.85em; margin-top: 5px;">🔮 AI 20-min Forecast: ${forecast}% Stress</div>` : "";
+
     document.getElementById('stress-tip').innerHTML = `
-        <strong>Master Fusion Index:</strong> ${globalScore}%<br>
-        <span style="font-size: 0.85em; opacity: 0.8;">
-            Last contribution: ${source.toUpperCase()} reporting ${localScore}% stress.
-        </span>
+        <div style="margin-bottom: 10px;">
+            <strong>AI Smart Advice [${source.toUpperCase()}]:</strong><br>
+            <span style="color: #fff; font-style: normal;">${smartTip}</span>
+            ${forecastHTML}
+        </div>
+        <div style="font-size: 0.85em; opacity: 0.7;">
+            Master Index: ${globalScore}% | Modality Contribution: ${localScore}%
+        </div>
     `;
 }
 
@@ -253,6 +272,156 @@ document.getElementById('btn-download-report').addEventListener('click', async (
         alert("Could not generate report.");
     }
 });
+
+// 7. AI Ambient Soundscape Engine
+const SOUNDS = {
+    // These are High-Stability Direct Links
+    safe: 'https://actions.google.com/sounds/v1/weather/rain_on_roof.ogg',
+    warning: 'https://actions.google.com/sounds/v1/ambient/park_ambience.ogg',
+    critical: 'https://actions.google.com/sounds/v1/ambient/soft_wind_and_rain.ogg'
+};
+
+// Built-in Fallback Sound (Synthesized Beep)
+const FALLBACK_SOUND = "data:audio/wav;base64,UklGRl9vT19XQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YTv9Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8/Pw==";
+
+let isSoundPlaying = false;
+const player = document.getElementById('ambient-player');
+const soundBtn = document.getElementById('btn-toggle-sound');
+const soundStatus = document.getElementById('sound-status');
+
+soundBtn.addEventListener('click', () => {
+    if (!isSoundPlaying) {
+        const score = parseInt(document.getElementById('stress-score').innerText) || 0;
+        let targetSrc;
+        if (score < 40) targetSrc = SOUNDS.safe;
+        else if (score < 75) targetSrc = SOUNDS.warning;
+        else targetSrc = SOUNDS.critical;
+        
+        console.log("AI Audio Engine: Loading track ->", targetSrc);
+        player.src = targetSrc;
+        player.volume = 1.0; // Force 100% volume
+        player.load();       // Force browser to buffer
+        
+        player.play()
+            .then(() => {
+                isSoundPlaying = true;
+                soundBtn.innerText = "🛑 Stop Engine";
+                soundBtn.style.background = "#ef4444";
+                soundStatus.innerText = "Active";
+            })
+            .catch(e => {
+                console.warn("Main audio blocked, trying fallback...");
+                player.src = FALLBACK_SOUND;
+                player.play();
+                isSoundPlaying = true;
+                soundBtn.innerText = "🛑 Stop Engine (Fallback)";
+                soundStatus.innerText = "Active (Safe Mode)";
+            });
+    } else {
+        player.pause();
+        isSoundPlaying = false;
+        soundBtn.innerText = "Play AI Soundscape";
+        soundBtn.style.background = "";
+        soundStatus.innerText = "Paused";
+    }
+});
+
+function updateSoundscape(score) {
+    if (!isSoundPlaying) return;
+    
+    let targetSrc;
+    if (score < 40) targetSrc = SOUNDS.safe;
+    else if (score < 75) targetSrc = SOUNDS.warning;
+    else targetSrc = SOUNDS.critical;
+    
+    if (!player.src.includes(targetSrc)) {
+        player.src = targetSrc;
+        player.play();
+    }
+}
+
+// 8. AI Wellness Coach
+let challengeActive = false;
+function triggerCoach(source) {
+    if (challengeActive) return;
+    
+    const coachCard = document.getElementById('wellness-coach');
+    const challengeText = document.getElementById('challenge-text');
+    const timerEl = document.getElementById('challenge-timer');
+    
+    const challenges = {
+        Face: "Your jaw is clenched. Perform 5 slow side-to-side jaw rotations now.",
+        Voice: "Vocal tension detected. Hum 'mmm' for 10 seconds to relax vocal cords.",
+        Text: "Cognitive load high. Close your eyes and name 3 things you can hear.",
+        Global: "Overall stress spike! Stand up and reach for the ceiling for 10 seconds."
+    };
+    
+    challengeText.innerText = challenges[source] || challenges.Global;
+    coachCard.style.display = "block";
+    challengeActive = true;
+    
+    let time = 30;
+    const interval = setInterval(() => {
+        time--;
+        timerEl.innerText = `00:${String(time).padStart(2, '0')}`;
+        if (time <= 0) {
+            clearInterval(interval);
+            coachCard.style.display = "none";
+            challengeActive = false;
+            // Reward: Slight decrease in visual stress for motivation
+            const scoreEl = document.getElementById('stress-score');
+            const current = parseInt(scoreEl.innerText);
+            scoreEl.innerText = Math.max(0, current - 5);
+        }
+    }, 1000);
+}
+
+// 9. Privacy Shield Toggle
+const privacyToggle = document.getElementById('privacy-toggle');
+privacyToggle.addEventListener('change', (e) => {
+    const feed = document.getElementById('webcam-feed');
+    if (e.target.checked) {
+        feed.classList.add('privacy-active');
+    } else {
+        feed.classList.remove('privacy-active');
+    }
+});
+
+// 10. AI Stress Signature Profiler
+function updateProfile(history) {
+    if (history.length < 5) return;
+    
+    // Count high stress (>60) counts per modality
+    const counts = { Face: 0, Voice: 0, Text: 0 };
+    history.forEach(r => {
+        if (r.score > 60) counts[r.type]++;
+    });
+    
+    const types = Object.keys(counts);
+    const primaryType = types.reduce((a, b) => counts[a] > counts[b] ? a : b);
+    
+    const profileEl = document.getElementById('profile-details');
+    let description, recommendation;
+    
+    if (counts[primaryType] === 0) {
+        description = "Balanced biological state.";
+        recommendation = "No predominant stress pathway detected yet.";
+    } else if (primaryType === 'Face') {
+        description = "<strong>Visual Responder</strong>";
+        recommendation = "Stress shows up first in your micro-expressions. Recommended: Eye-palming or face massage.";
+    } else if (primaryType === 'Voice') {
+        description = "<strong>Vocal Responder</strong>";
+        recommendation = "Stress affects your throat and pitch first. Recommended: Humming or warm hydration.";
+    } else {
+        description = "<strong>Cognitive Responder</strong>";
+        recommendation = "Stress manifests in your syntax and wording. Recommended: Mind-mapping or logic puzzles.";
+    }
+
+    profileEl.innerHTML = `
+        <div style="font-size: 1.1rem; color: var(--secondary); margin-bottom: 0.5rem;">${description}</div>
+        <p style="font-size: 0.85rem; opacity: 0.7;">${recommendation}</p>
+    `;
+}
 
 // Chart.js Setup
 let historyChart;
